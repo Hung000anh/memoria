@@ -142,6 +142,10 @@ document.addEventListener('DOMContentLoaded', () => {
       chatHistoryHTML: chatHistory ? chatHistory.innerHTML : '',
       chatLastUpdated: Date.now()
     });
+
+    chrome.runtime.sendMessage({ action: 'gemini_web_new_chat' }, () => {
+      if (chrome.runtime.lastError) {} // Ignore if not available
+    });
   }
 
   bindClearChatEvent();
@@ -234,7 +238,25 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       });
     }
+
+    if (request.action === "gemini_progress") {
+      const activeTyping = chatHistory ? chatHistory.querySelector('.msg.ai-msg .typing-status-text') : null;
+      if (activeTyping && request.text) {
+        activeTyping.textContent = request.text;
+        scrollChatToBottom();
+      }
+    }
   });
+
+  // Bắt sự kiện click nút mở tab Gemini trong tin nhắn lỗi
+  if (chatHistory) {
+    chatHistory.addEventListener('click', (e) => {
+      const btn = e.target.closest('.btn-check-gemini-tab');
+      if (btn) {
+        chrome.runtime.sendMessage({ action: 'gemini_web_open_tab' });
+      }
+    });
+  }
 
   function saveChatState() {
     if (!chatHistory) return;
@@ -478,7 +500,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const typingDiv = document.createElement('div');
     typingDiv.className = 'msg ai-msg';
     const thinkingText = window.i18n ? window.i18n.t('chat_thinking') : 'Đang suy nghĩ...';
-    typingDiv.textContent = thinkingText;
+    typingDiv.innerHTML = `<span class="typing-status-text">${thinkingText}</span>`;
     chatHistory.appendChild(typingDiv);
     scrollChatToBottom();
     saveChatState();
@@ -633,7 +655,8 @@ ${activeChatbotSettings.customPrompt ? `- Prompt bổ sung của người dùng:
       } catch (error) {
         if (chatHistory.contains(typingDiv)) chatHistory.removeChild(typingDiv);
         const errorText = window.i18n ? window.i18n.t('chat_error') : 'Lỗi';
-        addMessageToUI(`❌ ${errorText}: ${error.message}`, false);
+        const errorHtml = `❌ ${errorText}: ${error.message}<br><button type="button" class="btn-check-gemini-tab" style="margin-top:8px; padding:6px 12px; font-size:12px; border-radius:6px; background:#10b981; color:white; border:none; cursor:pointer; font-weight:500;">🔍 Mở tab Gemini để kiểm tra</button>`;
+        addMessageToUI(errorHtml, false);
         // Xóa tin nhắn lỗi khỏi lịch sử để không kẹt
         chatHistoryData.pop(); 
         saveChatState();

@@ -191,8 +191,18 @@
     const popup = createLoadingPopup(rect);
 
     try {
+      // Đọc cấu hình chế độ dịch
+      const storedSettings = await new Promise(resolve => {
+        try {
+          chrome.storage.local.get({ translateEngine: 'google' }, resolve);
+        } catch (_) {
+          resolve({ translateEngine: 'google' });
+        }
+      });
+      const isAI = storedSettings.translateEngine === 'ai';
+
       // Bước 1 + 2 + 3: Capture + Crop + OCR (xử lý ở background + offscreen)
-      updateStatus(popup, t('recognizing'));
+      updateStatus(popup, isAI ? 'AI Gemini đang xử lý ảnh...' : t('recognizing'));
       const dpr = window.devicePixelRatio || 1;
 
       const ocrRes = await sendMsg({
@@ -205,20 +215,30 @@
         throw new Error(ocrRes?.error || t('error_ocr_failed'));
       }
 
-      const ocrText = ocrRes.ocrText;
-      if (!ocrText || !ocrText.trim()) {
+      const ocrText = (ocrRes.ocrText || '').trim();
+      const previewDataUrl = ocrRes.previewDataUrl || '';
+
+      if (!isAI && !ocrText) {
+        throw new Error(t('error_no_text'));
+      }
+
+      if (isAI && !ocrText && !previewDataUrl) {
         throw new Error(t('error_no_text'));
       }
 
       // Bước 4: Dịch (tái dụng translate service có sẵn)
-      updateStatus(popup, t('translating'));
-      const translateRes = await sendMsg({ action: 'translate_text', text: ocrText });
+      updateStatus(popup, isAI ? 'AI Gemini đang dịch...' : t('translating'));
+      const translateRes = await sendMsg({
+        action: 'translate_text',
+        text: ocrText,
+        imageDataUrl: isAI ? previewDataUrl : null
+      });
       if (!translateRes || !translateRes.success) {
         throw new Error(translateRes?.error || t('error_translate'));
       }
 
       popup.remove();
-      showResultPopup(rect, ocrText, translateRes.translatedText);
+      showResultPopup(rect, ocrText || '(Hình ảnh)', translateRes.translatedText);
 
     } catch (err) {
       if (popup && popup.isConnected) popup.remove();

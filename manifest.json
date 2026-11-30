@@ -34,8 +34,13 @@
         "content/modules/translate.js",
         "content/modules/allowCopy.js",
         "content/modules/ocr-translate.js",
-      "content/modules/page-translate-ocr.js"
+        "content/modules/page-translate-ocr.js"
       ]
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["content/modules/gemini-bridge.js"],
+      "run_at": "document_idle"
     },
     {
       "matches": ["<all_urls>"],

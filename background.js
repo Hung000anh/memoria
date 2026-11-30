@@ -10,6 +10,7 @@ try {
 // Nạp các dịch vụ nền đã chia nhỏ
 try {
   importScripts(
+    'background/services/gemini-web.js',
     'background/services/translate.js',
     'background/services/ocr.js',
     'background/services/alarms.js',

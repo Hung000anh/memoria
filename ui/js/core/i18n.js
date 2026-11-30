@@ -150,6 +150,14 @@ const translations = {
     stg_shortcuts_manual_tip: "Trình duyệt chỉ cho phép tiện ích tự gán 4 phím tắt mặc định ở trên. Bạn có thể tự gán các phím gợi ý bằng cách nhấn vào nút bên dưới, tìm đúng tên lệnh và gán phím!",
     stg_shortcuts_change_btn: "Thay đổi phím tắt trong Chrome",
 
+    stg_provider_title: "Chế độ kết nối AI",
+    stg_provider_help: "Chọn cách Memoria kết nối với Google Gemini.",
+    stg_provider_web: "Gemini Web (Tab ẩn - Miễn phí, không cần API Key)",
+    stg_provider_web_desc: "Tự động kết nối với Gemini trên trình duyệt qua tab nền (gemini.google.com). Không giới hạn quota, không cần tạo key.",
+    stg_provider_api: "Gemini API (Sử dụng API Key cá nhân)",
+    stg_provider_api_desc: "Gọi trực tiếp qua Google Gemini API. Cần thêm API Key ở phần bên dưới.",
+    stg_provider_open_gemini_btn: "Mở / Kiểm tra tab Gemini Web",
+
     stg_keys_add_title: "Thêm API Key mới",
     stg_keys_placeholder: "Nhập Gemini API Key (AIzaSy...)",
     stg_keys_add_btn: "Thêm Key",
@@ -163,6 +171,10 @@ const translations = {
 
     stg_tsl_title: "Cài đặt Dịch thuật",
     stg_tsl_help: "Chọn ngôn ngữ đích mà bạn muốn dịch sang khi bôi đen văn bản hoặc quét ảnh OCR.",
+    stg_tsl_engine_label: "Cơ chế dịch thuật:",
+    stg_tsl_engine_google: "Google Dịch (Mặc định - Nhanh chóng)",
+    stg_tsl_engine_ai: "AI Gemini (Chính xác, tự nhiên, hiểu ngữ cảnh)",
+    stg_tsl_engine_help: "Áp dụng cho bôi đen dịch, sao chép văn bản, dịch trong Sidepanel và quét ảnh OCR.",
     stg_tsl_target_label: "Ngôn ngữ đích:",
     stg_tsl_sec_target_label: "Ngôn ngữ đích phụ (nếu gốc trùng đích):",
     stg_tsl_save_btn: "Lưu Cài đặt Dịch",
@@ -385,6 +397,14 @@ const translations = {
     stg_shortcuts_manual_tip: "The browser only allows extensions to define 4 default shortcuts. You can assign the suggested shortcuts manually by clicking the button below, finding the command, and setting your key!",
     stg_shortcuts_change_btn: "Change Shortcuts in Chrome",
 
+    stg_provider_title: "AI Connection Mode",
+    stg_provider_help: "Choose how Memoria connects to Google Gemini.",
+    stg_provider_web: "Gemini Web (Background Tab - Free, No API Key Required)",
+    stg_provider_web_desc: "Automatically connects to Gemini in your browser via a background tab (gemini.google.com). Unlimited quota, no key needed.",
+    stg_provider_api: "Gemini API (Use Personal API Key)",
+    stg_provider_api_desc: "Direct calls via Google Gemini API. Requires API keys configured below.",
+    stg_provider_open_gemini_btn: "Open / Check Gemini Web Tab",
+
     stg_keys_add_title: "Add New API Key",
     stg_keys_placeholder: "Enter Gemini API Key (AIzaSy...)",
     stg_keys_add_btn: "Add Key",
@@ -398,6 +418,10 @@ const translations = {
 
     stg_tsl_title: "Translation Settings",
     stg_tsl_help: "Select the target language to translate into when selecting text or performing OCR scan.",
+    stg_tsl_engine_label: "Translation Engine:",
+    stg_tsl_engine_google: "Google Translate (Default - Fast)",
+    stg_tsl_engine_ai: "AI Gemini (Accurate, Natural, Context-aware)",
+    stg_tsl_engine_help: "Applies to text selection, clipboard translation, sidepanel translate, and OCR scanning.",
     stg_tsl_target_label: "Target Language:",
     stg_tsl_sec_target_label: "Secondary Target Language (if source matches target):",
     stg_tsl_save_btn: "Save Translation Settings",
@@ -620,6 +644,14 @@ const translations = {
     stg_shortcuts_manual_tip: "浏览器仅允许扩展程序定义 4 个默认快捷键。您可以点击下方的按钮，找到相应的命令并手动设置建议的快捷键！",
     stg_shortcuts_change_btn: "在 Chrome 中更改快捷键",
 
+    stg_provider_title: "AI 连接模式",
+    stg_provider_help: "选择 Memoria 与 Google Gemini 连接的方式。",
+    stg_provider_web: "Gemini Web (后台标签页 - 免费，无需 API Key)",
+    stg_provider_web_desc: "通过后台标签页自动连接到浏览器中的 Gemini (gemini.google.com)。无配额限制，无需配置 Key。",
+    stg_provider_api: "Gemini API (使用个人 API Key)",
+    stg_provider_api_desc: "直接调用 Google Gemini API。需要在下方配置 API Key。",
+    stg_provider_open_gemini_btn: "打开 / 检查 Gemini Web 标签页",
+
     stg_keys_add_title: "添加新 API Key",
     stg_keys_placeholder: "输入 Gemini API Key (AIzaSy...)",
     stg_keys_add_btn: "添加 Key",
@@ -633,6 +665,10 @@ const translations = {
 
     stg_tsl_title: "翻译设置",
     stg_tsl_help: "选择划词翻译或 OCR 截图翻译时的目标语言。",
+    stg_tsl_engine_label: "翻译引擎：",
+    stg_tsl_engine_google: "Google 翻译 (默认 - 快速)",
+    stg_tsl_engine_ai: "AI Gemini (精准、自然、懂语境)",
+    stg_tsl_engine_help: "适用于划词翻译、剪贴板翻译、侧边栏翻译及 OCR 截图翻译。",
     stg_tsl_target_label: "目标语言：",
     stg_tsl_sec_target_label: "备用目标语言 (原语言与目标语言相同时)：",
     stg_tsl_save_btn: "保存翻译设置",

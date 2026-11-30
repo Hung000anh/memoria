@@ -65,13 +65,109 @@ function getTranslationSettings() {
   return new Promise((resolve) => {
     chrome.storage.local.get({
       translateTargetLang: 'vi',
-      translateSecondaryTargetLang: 'en'
+      translateSecondaryTargetLang: 'en',
+      translateEngine: 'google'
     }, resolve);
   });
 }
 
-async function translateWithSettings(text, settings) {
-  const correctedText = await correctSpelling(text);
+function cleanAITranslation(rawText) {
+  if (!rawText) return '';
+  let cleaned = rawText.trim();
+
+  // Xóa bao bọc code block nếu có
+  if (cleaned.startsWith('```') && cleaned.endsWith('```')) {
+    cleaned = cleaned.replace(/^```[a-z]*\n?/, '').replace(/\n?```$/, '').trim();
+  }
+  // Xóa bao bọc triple quotes nếu có
+  if (cleaned.startsWith('"""') && cleaned.endsWith('"""')) {
+    cleaned = cleaned.slice(3, -3).trim();
+  }
+
+  // Xóa các tiền tố dẫn lời thường gặp của AI
+  cleaned = cleaned.replace(/^(Bản dịch|Translation|Dưới đây là bản dịch|Nội dung dịch|Kết quả dịch|Dịch nghĩa)\s*[:：]\s*/i, '');
+
+  // Xóa dấu ngoặc kép bao ngoài nếu có
+  if ((cleaned.startsWith('"') && cleaned.endsWith('"')) || (cleaned.startsWith('“') && cleaned.endsWith('”'))) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+
+  return cleaned.trim();
+}
+
+async function translateWithAI(text, settings, imageDataUrl = null) {
+  const langMap = {
+    vi: 'Tiếng Việt',
+    en: 'Tiếng Anh',
+    'zh-CN': 'Tiếng Trung (Giản thể)',
+    zh: 'Tiếng Trung',
+    ja: 'Tiếng Nhật',
+    ko: 'Tiếng Hàn',
+    fr: 'Tiếng Pháp',
+    de: 'Tiếng Đức'
+  };
+  const targetName = langMap[settings.translateTargetLang] || settings.translateTargetLang;
+
+  let prompt = '';
+  if (imageDataUrl) {
+    prompt = `[YÊU CẦU DỊCH HÌNH ẢNH]
+Hãy đọc toàn bộ nội dung văn bản trong hình ảnh này và dịch chính xác sang ${targetName}.
+
+QUY TẮC BẮT BUỘC:
+1. CHỈ TRẢ VỀ DUY NHẤT BẢN DỊCH, không thêm bất kỳ câu dẫn, lời chào, ghi chú hay phần giải thích nào.
+2. Tuyệt đối không thêm tiền tố như "Bản dịch:", "Translation:", "Nội dung trong ảnh:".
+3. Giữ nguyên cấu trúc, ngắt dòng của nội dung trong ảnh.`;
+  } else {
+    prompt = `[YÊU CẦU DỊCH THUẬT]
+Hãy dịch chính xác đoạn văn bản sau sang ${targetName}.
+
+QUY TẮC BẮT BUỘC:
+1. CHỈ TRẢ VỀ DUY NHẤT BẢN DỊCH, không thêm bất kỳ câu dẫn, lời giải thích hay ghi chú nào khác.
+2. Tuyệt đối không thêm tiền tố như "Bản dịch:", "Translation:", "Kết quả:".
+3. Giữ nguyên cấu trúc, dấu câu và các ngắt dòng của bản gốc.
+
+Văn bản cần dịch:
+"""
+${text}
+"""`;
+  }
+
+  let raw = '';
+  if (typeof handleGeminiWebChat === 'function') {
+    const res = await handleGeminiWebChat(prompt, imageDataUrl);
+    raw = res.text;
+  } else if (typeof GeminiService === 'function') {
+    const service = new GeminiService();
+    const parts = [];
+    if (imageDataUrl) {
+      const mime = imageDataUrl.split(',')[0].match(/:(.*?);/)?.[1] || 'image/png';
+      const data = imageDataUrl.split(',')[1];
+      parts.push({ inlineData: { mimeType: mime, data } });
+    }
+    parts.push({ text: prompt });
+    const res = await service.chat([{ role: 'user', parts }]);
+    raw = res.text;
+  } else {
+    throw new Error('Dịch vụ AI không khả dụng');
+  }
+
+  const cleaned = cleanAITranslation(raw);
+  return {
+    translatedText: cleaned || raw,
+    detectedSourceLang: 'auto'
+  };
+}
+
+async function translateWithSettings(text, settings, imageDataUrl = null) {
+  if (settings.translateEngine === 'ai') {
+    try {
+      return await translateWithAI(text, settings, imageDataUrl);
+    } catch (aiError) {
+      console.warn('[Memoria] Dịch AI thất bại, dùng Google Dịch dự phòng:', aiError.message || aiError);
+    }
+  }
+
+  const correctedText = await correctSpelling(text || '');
   let result = await fetchTranslation(correctedText, settings.translateTargetLang);
   if (result.detectedSourceLang === settings.translateTargetLang) {
     result = await fetchTranslation(correctedText, settings.translateSecondaryTargetLang);
@@ -106,7 +202,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'translate_text') {
     getTranslationSettings().then(async (settings) => {
       try {
-        const result = await translateWithSettings(request.text, settings);
+        const result = await translateWithSettings(request.text, settings, request.imageDataUrl);
         sendResponse({ success: true, translatedText: result.translatedText });
       } catch (error) {
         console.error('Lỗi dịch thuật:', error);

@@ -35,6 +35,89 @@ class GeminiService {
   }
 
   async chat(messages, systemInstruction = null, tools = null) {
+    const { aiProvider = 'gemini_web' } = await new Promise(resolve => {
+      chrome.storage.local.get({ aiProvider: 'gemini_web' }, resolve);
+    });
+
+    if (aiProvider === 'gemini_api') {
+      return this.chatViaApi(messages, systemInstruction, tools);
+    } else {
+      return this.chatViaWeb(messages, systemInstruction);
+    }
+  }
+
+  async chatViaWeb(messages, systemInstruction = null) {
+    const lastUserMsg = [...messages].reverse().find(m => m.role === 'user');
+    let promptText = '';
+    let imageDataUrl = null;
+
+    if (lastUserMsg) {
+      if (lastUserMsg.text) {
+        promptText = lastUserMsg.text;
+      } else if (lastUserMsg.parts) {
+        const textPart = lastUserMsg.parts.find(p => p.text);
+        if (textPart) promptText = textPart.text;
+        const inlinePart = lastUserMsg.parts.find(p => p.inlineData);
+        if (inlinePart && inlinePart.inlineData) {
+          const { mimeType, data } = inlinePart.inlineData;
+          imageDataUrl = `data:${mimeType || 'image/png'};base64,${data}`;
+        }
+      }
+      if (!imageDataUrl && lastUserMsg.image) {
+        const { mimeType, data } = lastUserMsg.image;
+        imageDataUrl = `data:${mimeType || 'image/png'};base64,${data}`;
+      }
+    }
+
+    if (!promptText && !imageDataUrl) {
+      throw new Error("Không có nội dung câu hỏi để gửi tới Gemini.");
+    }
+    if (!promptText && imageDataUrl) {
+      promptText = "Hãy phân tích và mô tả hình ảnh này.";
+    }
+
+    // Nếu đang chạy trong background service worker
+    if (typeof handleGeminiWebChat === 'function') {
+      const result = await handleGeminiWebChat(promptText, imageDataUrl);
+      return {
+        text: result.text,
+        functionCall: null,
+        rawContent: {
+          role: 'model',
+          parts: [{ text: result.text }]
+        }
+      };
+    }
+
+    // Nếu đang chạy trong UI / Sidepanel
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage({
+        action: 'gemini_web_chat',
+        prompt: promptText,
+        imageDataUrl
+      }, (response) => {
+        if (chrome.runtime.lastError) {
+          return reject(new Error(chrome.runtime.lastError.message));
+        }
+        if (!response) {
+          return reject(new Error("Không nhận được phản hồi từ Gemini Web."));
+        }
+        if (response.error) {
+          return reject(new Error(response.error));
+        }
+        resolve({
+          text: response.text,
+          functionCall: null,
+          rawContent: {
+            role: 'model',
+            parts: [{ text: response.text }]
+          }
+        });
+      });
+    });
+  }
+
+  async chatViaApi(messages, systemInstruction = null, tools = null) {
     await this.loadKeys();
     
     if (this.keys.length === 0) {
@@ -114,7 +197,6 @@ class GeminiService {
     if (tools) {
       body.tools = tools;
     }
-
 
     const res = await fetch(url, {
       method: 'POST',

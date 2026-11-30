@@ -110,7 +110,37 @@ document.addEventListener('DOMContentLoaded', () => {
   // Khởi chạy
   loadKeys();
 
+  // --- Logic Cài đặt Chế độ AI Provider ---
+  const providerRadios = document.querySelectorAll('input[name="aiProvider"]');
+  const openGeminiTabBtn = document.getElementById('openGeminiTabBtn');
+
+  chrome.storage.local.get({ aiProvider: 'gemini_web' }, (data) => {
+    const currentProvider = data.aiProvider || 'gemini_web';
+    providerRadios.forEach(radio => {
+      radio.checked = (radio.value === currentProvider);
+    });
+  });
+
+  providerRadios.forEach(radio => {
+    radio.addEventListener('change', () => {
+      if (radio.checked) {
+        chrome.storage.local.set({ aiProvider: radio.value });
+      }
+    });
+  });
+
+  if (openGeminiTabBtn) {
+    openGeminiTabBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ action: 'gemini_web_open_tab' }, (res) => {
+        if (chrome.runtime.lastError) {
+          alert('Không thể mở tab Gemini: ' + chrome.runtime.lastError.message);
+        }
+      });
+    });
+  }
+
   // --- Logic Cài đặt Dịch thuật ---
+  const translateEngine = document.getElementById('translateEngine');
   const translateTargetLang = document.getElementById('translateTargetLang');
   const translateSecondaryTargetLang = document.getElementById('translateSecondaryTargetLang');
   const saveTranslateSettingsBtn = document.getElementById('saveTranslateSettingsBtn');
@@ -130,6 +160,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function loadTranslateSettings() {
     chrome.storage.local.get({
+      translateEngine: 'google',
       translateTargetLang: 'vi',
       translateSecondaryTargetLang: 'en',
       allowCopy: false,
@@ -137,6 +168,7 @@ document.addEventListener('DOMContentLoaded', () => {
       enableClipboardHistory: true,
       includeClipboardInAIChat: true
     }, (data) => {
+      if (translateEngine) translateEngine.value = data.translateEngine || 'google';
       if (translateTargetLang) translateTargetLang.value = data.translateTargetLang;
       if (translateSecondaryTargetLang) translateSecondaryTargetLang.value = data.translateSecondaryTargetLang;
       if (allowCopyEnabled) allowCopyEnabled.checked = data.allowCopy;
@@ -161,9 +193,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (saveTranslateSettingsBtn) {
     saveTranslateSettingsBtn.addEventListener('click', () => {
+      const engine = translateEngine ? translateEngine.value : 'google';
       const lang = translateTargetLang.value;
       const secLang = translateSecondaryTargetLang ? translateSecondaryTargetLang.value : 'en';
-      chrome.storage.local.set({ translateTargetLang: lang, translateSecondaryTargetLang: secLang }, () => {
+      chrome.storage.local.set({
+        translateEngine: engine,
+        translateTargetLang: lang,
+        translateSecondaryTargetLang: secLang
+      }, () => {
         translateSaveMsg.style.display = 'block';
         setTimeout(() => translateSaveMsg.style.display = 'none', 3000);
       });

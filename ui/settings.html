@@ -89,6 +89,30 @@
     </div>
 
     <div class="card">
+      <h2 data-i18n="stg_provider_title">🤖 Chế độ kết nối AI</h2>
+      <p class="help-text" style="margin-bottom:12px;" data-i18n="stg_provider_help">Chọn cách Memoria kết nối với Google Gemini.</p>
+      <div class="settings-stack">
+        <label class="sound-option" style="cursor: pointer; padding: 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-color); display: flex; align-items: flex-start; gap: 10px;">
+          <input type="radio" name="aiProvider" value="gemini_web" checked style="margin-top: 3px;">
+          <div>
+            <div style="font-weight: 600;" data-i18n="stg_provider_web">Gemini Web (Tab ẩn - Miễn phí, không cần API Key)</div>
+            <p class="help-text" style="margin: 4px 0 0 0;" data-i18n="stg_provider_web_desc">Tự động kết nối với Gemini trên trình duyệt qua tab nền (gemini.google.com). Không giới hạn quota, không cần tạo key.</p>
+          </div>
+        </label>
+        <label class="sound-option" style="cursor: pointer; padding: 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-color); display: flex; align-items: flex-start; gap: 10px;">
+          <input type="radio" name="aiProvider" value="gemini_api" style="margin-top: 3px;">
+          <div>
+            <div style="font-weight: 600;" data-i18n="stg_provider_api">Gemini API (Sử dụng API Key cá nhân)</div>
+            <p class="help-text" style="margin: 4px 0 0 0;" data-i18n="stg_provider_api_desc">Gọi trực tiếp qua Google Gemini API. Cần thêm API Key ở phần bên dưới.</p>
+          </div>
+        </label>
+      </div>
+      <div style="margin-top: 14px; display: flex;">
+        <button id="openGeminiTabBtn" type="button" class="btn-secondary" style="flex: 1;" data-i18n="stg_provider_open_gemini_btn">Mở / Kiểm tra tab Gemini Web</button>
+      </div>
+    </div>
+
+    <div class="card" id="apiKeySection">
       <h2 data-i18n="stg_keys_add_title">Thêm API Key mới</h2>
       <div class="input-group">
         <input type="text" id="newKeyInput" placeholder="Nhập Gemini API Key (AIzaSy...)" data-i18n-placeholder="stg_keys_placeholder" autocomplete="off">
@@ -187,6 +211,15 @@
     <div class="card">
       <h2 data-i18n="stg_tsl_title">Cài đặt Dịch thuật</h2>
       <p class="help-text" style="margin-bottom:12px;" data-i18n="stg_tsl_help">Chọn ngôn ngữ đích mà bạn muốn dịch sang khi bôi đen văn bản hoặc quét ảnh OCR.</p>
+
+      <div style="margin-bottom: 16px;">
+        <label for="translateEngine" style="display: block; font-size: 13px; margin-bottom: 4px; font-weight: 500;" data-i18n="stg_tsl_engine_label">Cơ chế dịch thuật:</label>
+        <select id="translateEngine" style="width: 100%; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-color); color: var(--text-color);">
+          <option value="google" data-i18n="stg_tsl_engine_google">Google Dịch (Mặc định - Nhanh chóng)</option>
+          <option value="ai" data-i18n="stg_tsl_engine_ai">AI Gemini (Chính xác, tự nhiên, hiểu ngữ cảnh)</option>
+        </select>
+        <p class="help-text" style="margin-top: 4px;" data-i18n="stg_tsl_engine_help">Áp dụng cho bôi đen dịch, sao chép văn bản, dịch trong Sidepanel và quét ảnh OCR.</p>
+      </div>
 
       <div style="margin-bottom: 16px;">
         <label for="translateTargetLang" style="display: block; font-size: 13px; margin-bottom: 4px;" data-i18n="stg_tsl_target_label">Ngôn ngữ đích:</label>
