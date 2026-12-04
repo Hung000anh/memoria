@@ -39,7 +39,7 @@ async function ensureGeminiTab() {
   }
 
   if (!tab) {
-    notifyProgress('Đang mở tab Gemini Web ngầm...');
+    notifyProgress('Đang khởi tạo phiên Memoria ngầm...');
     // Tạo tab ở chế độ nền (active: false, pinned: true) để thu nhỏ gọn gàng và không gián đoạn người dùng
     tab = await chrome.tabs.create({
       url: 'https://gemini.google.com/app',
@@ -50,7 +50,7 @@ async function ensureGeminiTab() {
   }
 
   if (tab.status !== 'complete') {
-    notifyProgress('Đang tải trang Gemini...');
+    notifyProgress('Đang tải Memoria...');
     if (typeof waitForTabComplete === 'function') {
       try {
         await waitForTabComplete(tab.id, 20000);
@@ -80,7 +80,59 @@ async function ensureGeminiTab() {
   return tab;
 }
 
-const REQUIRED_BRIDGE_VERSION = 7;
+const REQUIRED_BRIDGE_VERSION = 23;
+
+async function resolveGeneratedImage(imageDataUrl, imageUrl) {
+  if (imageDataUrl && imageDataUrl.includes(',')) {
+    const mime = imageDataUrl.split(',')[0].match(/:(.*?);/)?.[1] || 'image/png';
+    const data = imageDataUrl.split(',')[1];
+    return { mimeType: mime, data };
+  }
+  if (imageUrl) {
+    try {
+      const res = await fetch(imageUrl, { credentials: 'include' });
+      if (res.ok) {
+        const mimeType = res.headers.get('content-type') || 'image/png';
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 8192) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        }
+        return { mimeType, data: btoa(bin) };
+      }
+    } catch (err) {
+      console.warn('[Memoria] Không thể tải ảnh tạo ra từ URL:', err);
+    }
+  }
+  return null;
+}
+
+function sendMessageToTab(tabId, msg) {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.sendMessage(tabId, msg, (res) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve(res);
+    });
+  });
+}
+
+function notifyStream(text) {
+  try {
+    chrome.runtime.sendMessage({ action: 'gemini_stream', text }).catch(() => {});
+  } catch (_) {}
+}
+
+async function reloadGeminiTabSilently(tabId) {
+  if (!tabId) return;
+  try {
+    await chrome.tabs.reload(tabId);
+    if (typeof waitForTabComplete === 'function') {
+      await waitForTabComplete(tabId, 20000).catch(() => {});
+    } else {
+      await new Promise(r => setTimeout(r, 2500));
+    }
+  } catch (_) {}
+}
 
 // Đảm bảo bridge script đã được tải vào tab
 async function ensureBridgeReady(tabId) {
@@ -118,37 +170,91 @@ async function ensureBridgeReady(tabId) {
 
 // Xử lý gửi câu hỏi tới Gemini Web (hoạt động hoàn toàn ở chế độ nền)
 async function handleGeminiWebChat(prompt, imageDataUrl = null) {
-  notifyProgress('Đang kết nối tới tab Gemini...');
+  notifyProgress('Đang kết nối tới Memoria...');
   const tab = await ensureGeminiTab();
   if (!tab || !tab.id) {
-    throw new Error('Không thể khởi tạo hoặc tìm tab Gemini Web.');
+    throw new Error('Không thể khởi tạo hoặc tìm tab Memoria ngầm.');
   }
 
   await ensureBridgeReady(tab.id);
 
-  return new Promise((resolve, reject) => {
-    chrome.tabs.sendMessage(tab.id, {
+  let sendRes;
+  try {
+    sendRes = await sendMessageToTab(tab.id, {
       action: 'gemini_bridge_send',
       prompt,
       imageDataUrl
-    }, (response) => {
-      if (chrome.runtime.lastError) {
-        return reject(new Error(chrome.runtime.lastError.message || 'Không thể kết nối với tab Gemini.'));
-      }
-      if (!response) {
-        return reject(new Error('Không nhận được phản hồi từ tab Gemini.'));
-      }
-      if (!response.success) {
-        if (response.error === 'NOT_LOGGED_IN') {
-          // Chỉ bật tab lên khi cần người dùng đăng nhập tài khoản Google
-          chrome.tabs.update(tab.id, { active: true });
-          return reject(new Error('Vui lòng đăng nhập tài khoản Google trên tab Gemini vừa mở để tiếp tục.'));
-        }
-        return reject(new Error(response.error || 'Lỗi khi lấy phản hồi từ Gemini.'));
-      }
-      resolve({ text: response.text });
     });
-  });
+  } catch (err) {
+    await reloadGeminiTabSilently(tab.id);
+    throw new Error(err.message || 'Mất kết nối với tab ngầm. Đã tự động tải lại, vui lòng thử lại.');
+  }
+
+  if (!sendRes) {
+    await reloadGeminiTabSilently(tab.id);
+    throw new Error('Không nhận được phản hồi từ tab ngầm. Đã tự động tải lại.');
+  }
+  if (!sendRes.success) {
+    if (sendRes.error === 'NOT_LOGGED_IN') {
+      chrome.tabs.update(tab.id, { active: true });
+      throw new Error('Vui lòng đăng nhập tài khoản Google trên tab vừa mở để tiếp tục.');
+    }
+    throw new Error(sendRes.error || 'Lỗi khi gửi yêu cầu tới Memoria.');
+  }
+
+  if (!sendRes.polling && sendRes.text) {
+    return { text: sendRes.text };
+  }
+
+  // Background Service Worker tự chủ động poll mỗi 200ms -> đánh thức tab ngầm liên tục, không bị Chrome đóng băng
+  const startTime = Date.now();
+  const timeoutMs = 90000;
+  let lastStreamedText = '';
+  let lastStatus = '';
+
+  while (Date.now() - startTime < timeoutMs) {
+    await new Promise(r => setTimeout(r, 200));
+    let pollRes;
+    try {
+      pollRes = await sendMessageToTab(tab.id, { action: 'gemini_bridge_poll' });
+    } catch (_) {
+      continue;
+    }
+
+    if (!pollRes) continue;
+
+    if (pollRes.done) {
+      if (pollRes.text || pollRes.imageDataUrl || pollRes.imageUrl) {
+        const image = await resolveGeneratedImage(pollRes.imageDataUrl, pollRes.imageUrl);
+        return { text: pollRes.text || '', image };
+      }
+      throw new Error(pollRes.error || 'Lỗi không xác định khi nhận phản hồi.');
+    }
+
+    if (pollRes.status === 'streaming' && pollRes.text) {
+      if (pollRes.text !== lastStreamedText) {
+        lastStreamedText = pollRes.text;
+        notifyStream(lastStreamedText);
+      }
+    } else if (pollRes.status === 'generating_image' && lastStatus !== 'generating_image') {
+      lastStatus = 'generating_image';
+      notifyProgress('Memoria đang tạo hình ảnh...');
+    } else if (pollRes.status === 'searching' && lastStatus !== 'searching') {
+      lastStatus = 'searching';
+      notifyProgress('Memoria đang tìm kiếm trên web...');
+    } else if (pollRes.status === 'answering' && lastStatus !== 'answering') {
+      lastStatus = 'answering';
+      notifyProgress('Memoria đang trả lời...');
+    }
+  }
+
+  if (lastStreamedText) {
+    return { text: lastStreamedText };
+  }
+
+  // Nếu thực sự quá 90s mà không có phản hồi -> tự động reload tab ngầm để phục hồi cho lần tới
+  await reloadGeminiTabSilently(tab.id);
+  throw new Error('Hết thời gian chờ phản hồi từ Memoria (90s). Đã tự động làm mới phiên ngầm.');
 }
 
 // Bắt đầu cuộc trò chuyện mới trên Gemini Web
@@ -198,6 +304,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'gemini_web_open_tab') {
     handleOpenGeminiTab()
       .then(t => sendResponse({ success: true, tabId: t?.id }))
+      .catch(err => sendResponse({ error: err.message }));
+    return true;
+  }
+
+  if (request.action === 'gemini_web_reload_tab') {
+    ensureGeminiTab()
+      .then(t => reloadGeminiTabSilently(t?.id))
+      .then(() => sendResponse({ success: true }))
       .catch(err => sendResponse({ error: err.message }));
     return true;
   }

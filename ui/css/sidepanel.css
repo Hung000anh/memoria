@@ -652,10 +652,12 @@ h2 {
   word-break: break-word;
 }
 
+.msg img,
 .chat-message-image {
   display: block;
   max-width: 100%;
   max-height: 320px;
+  margin-top: 6px;
   margin-bottom: 6px;
   border-radius: 10px;
   object-fit: contain;

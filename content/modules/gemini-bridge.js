@@ -7,36 +7,15 @@
 
   console.log('[Memoria Bridge] Loaded on:', window.location.href);
 
-  // Ngăn chặn trình duyệt Chromium bóp nghẹt hoặc tạm dừng render của tab nền
-  function injectVisibilityShim() {
-    try {
-      const script = document.createElement('script');
-      script.textContent = `(() => {
-        try {
-          Object.defineProperty(Document.prototype, 'hidden', { get: () => false, configurable: true });
-          Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'visible', configurable: true });
-          const origRAF = window.requestAnimationFrame;
-          window.requestAnimationFrame = function(callback) {
-            let fired = false;
-            const timer = setTimeout(() => {
-              if (!fired) { fired = true; callback(performance.now()); }
-            }, 30);
-            return origRAF(function(ts) {
-              if (!fired) { fired = true; clearTimeout(timer); callback(ts); }
-            });
-          };
-          console.log('[Memoria Bridge] Background tab unthrottled in page context.');
-        } catch (_) {}
-      })();`;
-      (document.head || document.documentElement).appendChild(script);
-      script.remove();
-    } catch (_) {}
-  }
-  injectVisibilityShim();
-
   function notifyProgress(text) {
     try {
       chrome.runtime.sendMessage({ action: 'gemini_progress', text });
+    } catch (_) {}
+  }
+
+  function notifyStream(text) {
+    try {
+      chrome.runtime.sendMessage({ action: 'gemini_stream', text });
     } catch (_) {}
   }
 
@@ -81,6 +60,19 @@
 
   // Tìm nút Gửi (Send button) - TUYỆT ĐỐI không lấy nút Dừng
   function findSendButton() {
+    const scope = document.querySelector('input-area-v2, input-area, .input-area-container, form') || document;
+
+    // Ưu tiên 1: Nút chứa icon mũi tên gửi (arrow_upward / send) trên giao diện mới của Gemini
+    const arrowIcons = scope.querySelectorAll(
+      'mat-icon[fonticon="arrow_upward"], mat-icon[data-mat-icon-name="arrow_upward"], ' +
+      'mat-icon[fonticon="send"], mat-icon[data-mat-icon-name="send"]'
+    );
+    for (const icon of arrowIcons) {
+      const btn = icon.closest('button');
+      if (btn && !isStopButton(btn) && isElementVisible(btn)) return btn;
+    }
+
+    // Ưu tiên 2: Các selector theo aria-label / class truyền thống
     const selectors = [
       'button[aria-label*="Send" i]',
       'button[aria-label*="Gửi" i]',
@@ -93,8 +85,8 @@
       'rich-textarea + button'
     ];
     for (const sel of selectors) {
-      const btn = document.querySelector(sel);
-      if (btn && !isStopButton(btn)) return btn;
+      const btn = scope.querySelector(sel) || document.querySelector(sel);
+      if (btn && !isStopButton(btn) && isElementVisible(btn)) return btn;
     }
     const richTextarea = document.querySelector('rich-textarea');
     if (richTextarea && richTextarea.shadowRoot) {
@@ -103,9 +95,9 @@
         if (btn && !isStopButton(btn)) return btn;
       }
     }
-    const allButtons = Array.from(document.querySelectorAll('button'));
+    const allButtons = Array.from(scope.querySelectorAll('button'));
     return allButtons.find(b => {
-      if (isStopButton(b)) return false;
+      if (isStopButton(b) || !isElementVisible(b)) return false;
       const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).toLowerCase();
       const text = (b.innerText || b.textContent || '').trim().toLowerCase();
       return label.includes('send') || label.includes('gửi') || text === 'send' || text === 'gửi';
@@ -231,7 +223,7 @@
           node.classList.contains('thought-container') ||
           node.tagName.toLowerCase().includes('search-chip') ||
           node.tagName.toLowerCase().includes('grounding') ||
-          node.getAttribute('role') === 'button') {
+          (node.getAttribute('role') === 'button' && tag !== 'a')) {
         return '';
       }
 
@@ -275,6 +267,9 @@
       // Đoạn văn
       if (tag === 'p') {
         const text = Array.from(node.childNodes).map(domToMarkdown).join('').trim();
+        if (node.parentElement?.tagName.toLowerCase() === 'li') {
+          return `${text}\n`;
+        }
         return `\n\n${text}\n\n`;
       }
 
@@ -287,6 +282,28 @@
       // Ngắt dòng
       if (tag === 'br') {
         return '\n';
+      }
+
+      // Hình ảnh minh họa / thumbnail sản phẩm
+      if (tag === 'img') {
+        if (node.closest('mat-icon, .avatar, .response-actions, message-actions, .source-icon')) return '';
+        const src = node.currentSrc || node.getAttribute('src') || node.src || '';
+        const w = node.naturalWidth || node.width || 0;
+        if (src && /^https?:\/\//i.test(src) && (w === 0 || w >= 48)) {
+          const alt = (node.getAttribute('alt') || 'image').replace(/[\[\]]/g, '').trim();
+          return `\n![${alt}](${src})\n`;
+        }
+        return '';
+      }
+
+      // Liên kết (a)
+      if (tag === 'a') {
+        const href = node.getAttribute('href') || node.href || '';
+        const text = Array.from(node.childNodes).map(domToMarkdown).join('').trim().replace(/\s+/g, ' ');
+        if (href && /^https?:\/\//i.test(href)) {
+          return text ? `[${text}](${href})` : href;
+        }
+        return text;
       }
 
       // In đậm
@@ -319,11 +336,50 @@
       text = target.innerText || target.textContent || '';
     }
 
-    // Làm gọn các dòng trống thừa
-    return text.replace(/\n{3,}/g, '\n\n').trim();
+    // Làm gọn các dòng trống thừa và xóa placeholder {image} nếu có
+    return text.replace(/^\s*\{image\}\s*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  // Kiểm tra xem đoạn văn bản có phải chỉ là thông báo trạng thái tìm kiếm web của Gemini không
+  // Trích xuất URL hoặc dataUrl của hình ảnh được Gemini tạo ra trong khối phản hồi
+  function extractGeneratedImage(responseEl) {
+    if (!responseEl) return null;
+    const container = responseEl.closest('model-response, [data-turn="model"], .response-container') || responseEl;
+    const generatedImgs = container.querySelectorAll('generated-image img, single-image img');
+    const allImgs = generatedImgs.length > 0 ? generatedImgs : container.querySelectorAll('img');
+    for (const img of allImgs) {
+      // Không loại trừ <button> vì Gemini bọc ảnh tạo ra bên trong button để bấm phóng to
+      if (img.closest('mat-icon, .avatar, .response-actions, message-actions, .source-icon')) continue;
+      // Nếu không phải generated-image/single-image thì bỏ qua thumbnail sản phẩm để tránh nhận nhầm
+      if (generatedImgs.length === 0 && img.closest('.thumbnail-wrapper')) continue;
+      const rect = img.getBoundingClientRect();
+      const w = img.naturalWidth || img.width || rect.width || 0;
+      const h = img.naturalHeight || img.height || rect.height || 0;
+      const minSize = generatedImgs.length > 0 ? 80 : 140;
+      if (w < minSize || h < minSize) continue;
+      const src = img.currentSrc || img.src || '';
+      if (!src) continue;
+
+      if (src.startsWith('data:image/')) {
+        return { imageDataUrl: src };
+      }
+      // Nếu là blob: cùng origin -> chuyển đồng bộ sang dataUrl qua canvas
+      if (src.startsWith('blob:') && img.complete && img.naturalWidth > 0) {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          canvas.getContext('2d').drawImage(img, 0, 0);
+          return { imageDataUrl: canvas.toDataURL('image/png') };
+        } catch (_) {}
+      }
+      if (/^https?:\/\//i.test(src)) {
+        return { imageUrl: src };
+      }
+    }
+    return null;
+  }
+
+  // Kiểm tra xem đoạn văn bản có phải chỉ là thông báo trạng thái tạm thời của Gemini không
   function isSearchStatusOnly(text) {
     if (!text) return true;
     const trimmed = text.trim().toLowerCase();
@@ -333,27 +389,122 @@
            trimmed === 'searching the web...' ||
            trimmed === 'đang suy nghĩ...' ||
            trimmed === 'đang suy nghĩ' ||
+           trimmed === 'đang tạo hình ảnh của bạn' ||
+           trimmed === 'đang tạo ảnh của bạn' ||
+           trimmed === 'đang tạo hình ảnh' ||
+           trimmed === 'đang tạo ảnh' ||
+           trimmed === 'creating your image' ||
+           trimmed === 'generating your image' ||
+           trimmed === 'generating image' ||
            trimmed.startsWith('đang tìm kiếm trên web') ||
-           trimmed.startsWith('searching the web');
+           trimmed.startsWith('searching the web') ||
+           trimmed.startsWith('đang tạo hình ảnh') ||
+           trimmed.startsWith('creating your image') ||
+           trimmed.startsWith('generating your image');
   }
 
-  // Đính kèm hình ảnh vào Gemini qua file input hoặc paste event
+  // Đếm số lượng ảnh đang được đính kèm trong vùng nhập liệu của Gemini
+  function countInputImagePreviews() {
+    const inputArea = document.querySelector('input-area-v2, input-area, .input-area-container, form') || document.body;
+    const previews = inputArea.querySelectorAll(
+      'uploader-file-preview, [data-test-id="file-preview"], .file-preview-container, ' +
+      'img[src^="blob:"], .image-preview, [class*="file-preview"]'
+    );
+    return previews.length;
+  }
+
+  // Chờ preview ảnh xuất hiện trong vùng nhập liệu
+  async function waitForImagePreview(beforeCount, timeoutMs = 3000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (countInputImagePreviews() > beforeCount) {
+        // Đợi thêm một chút để hoàn tất upload/render thumbnail
+        await new Promise(r => setTimeout(r, 600));
+        return true;
+      }
+      await new Promise(r => setTimeout(r, 150));
+    }
+    return false;
+  }
+
+  // Đính kèm hình ảnh vào Gemini qua Paste, Drag&Drop hoặc File Input (có xác nhận preview)
   async function attachImageToGemini(dataUrl) {
     if (!dataUrl || !dataUrl.includes(',')) return false;
     console.log('[Memoria Bridge] Đang đính kèm ảnh vào Gemini...');
     try {
       const arr = dataUrl.split(',');
       const mime = arr[0].match(/:(.*?);/)?.[1] || 'image/png';
+      const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
       const bstr = atob(arr[1]);
       let n = bstr.length;
       const u8arr = new Uint8Array(n);
       while (n--) {
         u8arr[n] = bstr.charCodeAt(n);
       }
-      const file = new File([u8arr], 'image.png', { type: mime });
+      const file = new File([u8arr], `image.${ext}`, { type: mime });
+      const beforeCount = countInputImagePreviews();
+      const inputEl = findGeminiInput();
 
-      // Phương thức 1: Gán vào input[type="file"]
-      const fileInput = document.querySelector('input[type="file"]');
+      // Phương thức 1: Giả lập sự kiện Paste trực tiếp vào ô nhập
+      if (inputEl) {
+        try {
+          inputEl.focus();
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          const pasteEvent = new ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            clipboardData: dt
+          });
+          inputEl.dispatchEvent(pasteEvent);
+          if (await waitForImagePreview(beforeCount, 2200)) {
+            console.log('[Memoria Bridge] Đã đính kèm ảnh thành công qua Paste!');
+            return true;
+          }
+        } catch (e) {
+          console.warn('[Memoria Bridge] Paste ảnh không kích hoạt preview:', e);
+        }
+      }
+
+      // Phương thức 2: Giả lập kéo thả (Drag & Drop) vào khung nhập
+      const dropTarget = document.querySelector('input-area-v2, input-area, rich-textarea, .input-area-container') || inputEl;
+      if (dropTarget) {
+        try {
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          for (const type of ['dragenter', 'dragover', 'drop']) {
+            dropTarget.dispatchEvent(new DragEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              dataTransfer: dt
+            }));
+          }
+          if (await waitForImagePreview(beforeCount, 2200)) {
+            console.log('[Memoria Bridge] Đã đính kèm ảnh thành công qua Drag & Drop!');
+            return true;
+          }
+        } catch (e) {
+          console.warn('[Memoria Bridge] Drop ảnh không thành công:', e);
+        }
+      }
+
+      // Phương thức 3: Tìm input[type="file"] (nếu chưa có thì thử bấm nút + / Upload để tạo)
+      let fileInput = document.querySelector('input[type="file"]');
+      if (!fileInput) {
+        const uploadBtn = document.querySelector(
+          'button[aria-label*="Upload" i], button[aria-label*="Tải lên" i], ' +
+          'button[aria-label*="Add files" i], button[aria-label*="Thêm tệp" i], ' +
+          'button[aria-label*="Open upload" i], button[mattooltip*="Add" i]'
+        );
+        if (uploadBtn) {
+          uploadBtn.click();
+          await new Promise(r => setTimeout(r, 350));
+          fileInput = document.querySelector('input[type="file"]');
+        }
+      }
+
       if (fileInput) {
         try {
           const dt = new DataTransfer();
@@ -361,30 +512,13 @@
           fileInput.files = dt.files;
           fileInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
           fileInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-          console.log('[Memoria Bridge] Đã đính kèm ảnh qua fileInput');
-          await new Promise(r => setTimeout(r, 1200));
-          return true;
+          if (await waitForImagePreview(beforeCount, 2500)) {
+            console.log('[Memoria Bridge] Đã đính kèm ảnh thành công qua fileInput!');
+            return true;
+          }
         } catch (e) {
           console.warn('[Memoria Bridge] File input không thành công:', e);
         }
-      }
-
-      // Phương thức 2: Giả lập sự kiện Paste vào ô nhập
-      const inputEl = findGeminiInput();
-      if (inputEl) {
-        inputEl.focus();
-        const dt = new DataTransfer();
-        dt.items.add(file);
-        const pasteEvent = new ClipboardEvent('paste', {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          clipboardData: dt
-        });
-        inputEl.dispatchEvent(pasteEvent);
-        console.log('[Memoria Bridge] Đã đính kèm ảnh qua pasteEvent');
-        await new Promise(r => setTimeout(r, 1200));
-        return true;
       }
     } catch (err) {
       console.warn('[Memoria Bridge] Không thể đính kèm ảnh:', err);
@@ -442,7 +576,8 @@
     const startWait = Date.now();
     let sendBtn = null;
 
-    while (Date.now() - startWait < 2500) {
+    // Đợi tối đa 5s cho nút gửi sẵn sàng (đặc biệt khi vừa upload ảnh xong)
+    while (Date.now() - startWait < 5000) {
       sendBtn = findSendButton();
       if (sendBtn && !isStopButton(sendBtn)) {
         if (!sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
@@ -462,7 +597,7 @@
       sendBtn.disabled = false;
       sendBtn.removeAttribute('aria-disabled');
 
-      // Click duy nhất 1 lần, tuyệt đối không dispatch thêm Enter hoặc duplicate event
+      // Click duy nhất 1 lần, tuyệt đối không click lặp lại để tránh gửi 2 tin nhắn giống nhau
       console.log('[Memoria Bridge] Thực hiện click gửi...');
       sendBtn.click();
       return true;
@@ -483,109 +618,113 @@
     return true;
   }
 
-  // Chờ phản hồi từ Gemini hoàn tất
-  async function waitForResponse(previousCount, lastTextBefore, previousCopyCount = 0, timeoutMs = 90000) {
-    const startTime = Date.now();
-    let hasStarted = false;
-    let latestSeenText = '';
-    let stableText = '';
-    let stableCount = 0;
+  let activePollSession = null;
 
-    console.log('[Memoria Bridge] Bắt đầu chờ phản hồi. previousCount:', previousCount, 'previousCopyCount:', previousCopyCount);
+  // Kiểm tra trạng thái phản hồi 1 lần (được Background Service Worker gọi định kỳ để không bị Chrome đóng băng)
+  function pollActiveSession() {
+    const s = activePollSession;
+    if (!s) {
+      return { done: true, error: 'Không có phiên chờ phản hồi đang hoạt động.' };
+    }
 
-    while (Date.now() - startTime < timeoutMs) {
-      const responses = getModelResponses();
-      const latestResponse = responses.length > 0 ? responses[responses.length - 1] : null;
-      const currentText = latestResponse ? extractResponseText(latestResponse) : '';
-      const currentCopyButtons = document.querySelectorAll('copy-button');
-      const currentCopyCount = currentCopyButtons.length;
+    // Kích thích NgZone và xả hàng đợi requestAnimationFrame trong MAIN world để tab nền không bị đóng băng
+    try {
+      window.postMessage({ __memoriaFlushRaf: true }, '*');
+      window.dispatchEvent(new Event('focus'));
+    } catch (_) {}
 
-      // Luôn cập nhật văn bản mới nhất nhận được (bỏ qua nếu chỉ là chip trạng thái tìm kiếm web)
-      if (currentText && currentText.length > 0 && currentText !== lastTextBefore) {
-        if (isSearchStatusOnly(currentText)) {
-          notifyProgress('Gemini đang tìm kiếm trên web...');
-        } else {
-          latestSeenText = currentText;
+    const responses = getModelResponses();
+    // Tuyệt đối không đọc câu trả lời cũ nếu phần tử phản hồi mới chưa được tạo ra trong DOM
+    if (responses.length <= s.previousCount) {
+      if (Date.now() - s.startTime > 6000) {
+        const errorBanner = document.querySelector('[role="alert"], .error-message, .alert-message');
+        if (errorBanner) {
+          const msg = 'Memoria thông báo: ' + (errorBanner.innerText || errorBanner.textContent).trim();
+          activePollSession = null;
+          return { done: true, error: msg };
         }
       }
+      return { done: false, status: 'waiting' };
+    }
 
-      if (!hasStarted) {
-        if (responses.length > previousCount || currentCopyCount > previousCopyCount || (currentText && currentText !== lastTextBefore)) {
-          hasStarted = true;
-          console.log('[Memoria Bridge] Gemini đã bắt đầu phản hồi!');
-          notifyProgress(isSearchStatusOnly(currentText) ? 'Gemini đang tìm kiếm trên web...' : 'Gemini đang trả lời...');
+    const latestResponse = responses[responses.length - 1];
+    // Cuộn phần trả lời vào vùng nhìn thấy để kích hoạt lazy-render footer/copy-button khi tab ở nền
+    try {
+      latestResponse.scrollIntoView({ block: 'end', behavior: 'instant' });
+    } catch (_) {}
+
+    const currentText = extractResponseText(latestResponse);
+    const currentCopyCount = document.querySelectorAll('copy-button').length;
+
+    if (currentText && currentText.length > 0 && currentText !== s.lastTextBefore) {
+      if (!isSearchStatusOnly(currentText)) {
+        if (currentText !== s.latestSeenText) {
+          s.latestSeenText = currentText;
+          s.lastTextChangeAt = Date.now();
         }
       }
+    }
 
-      if (hasStarted && latestSeenText.length > 0 && !isSearchStatusOnly(latestSeenText)) {
-        // TÍN HIỆU VÀNG: Nút copy-button mới đã được render vào DOM (ng-star-inserted)
-        if (currentCopyCount > previousCopyCount) {
-          console.log('[Memoria Bridge] Phát hiện copy-button mới xuất hiện (' + currentCopyCount + ' > ' + previousCopyCount + ')! Hoàn tất ngay tức khắc.');
-          return latestSeenText;
-        }
+    s.hasStarted = true;
 
-        // Tín hiệu trong container của latestResponse
-        const hasCopyInside = latestResponse && (
-          latestResponse.querySelector('copy-button') ||
-          latestResponse.closest('model-response')?.querySelector('copy-button') ||
-          latestResponse.parentElement?.querySelector('copy-button')
-        );
-        if (hasCopyInside) {
-          console.log('[Memoria Bridge] Phát hiện copy-button trong model-response! Hoàn tất ngay tức khắc.');
-          return latestSeenText;
-        }
+    const responseContainer = latestResponse.closest('model-response, [data-turn="model"], .response-container') || latestResponse;
+    const generatedImg = extractGeneratedImage(responseContainer);
 
-        // Kiểm tra thanh action hoàn tất
-        if (hasCompletedActions(latestResponse)) {
-          console.log('[Memoria Bridge] Phát hiện cụm action hoàn tất! Hoàn tất ngay.');
-          return latestSeenText;
-        }
+    if ((s.latestSeenText.length > 0 && !isSearchStatusOnly(s.latestSeenText)) || generatedImg) {
+      const buildDonePayload = () => {
+        const finalText = !isSearchStatusOnly(s.latestSeenText) ? s.latestSeenText : '';
+        activePollSession = null;
+        return {
+          done: true,
+          text: finalText,
+          imageDataUrl: generatedImg?.imageDataUrl || null,
+          imageUrl: generatedImg?.imageUrl || null
+        };
+      };
 
-        // Dự phòng: Kiểm tra độ ổn định của văn bản KHI KHÔNG CÒN NÚT STOP
-        const generating = isGenerating(latestResponse);
-        if (!generating) {
-          if (currentText === stableText) {
-            stableCount++;
-            if (stableCount >= 3) {
-              console.log('[Memoria Bridge] Phản hồi đã dừng và ổn định! Độ dài:', latestSeenText.length);
-              return latestSeenText;
-            }
-          } else {
-            stableText = currentText;
-            stableCount = 0;
+      if (currentCopyCount > s.previousCopyCount) {
+        return buildDonePayload();
+      }
+
+      const hasCopyInside = !!responseContainer.querySelector('copy-button');
+      if (hasCopyInside || hasCompletedActions(latestResponse)) {
+        return buildDonePayload();
+      }
+
+      const generating = isGenerating(latestResponse);
+      if (!generating) {
+        if (currentText === s.stableText) {
+          s.stableCount++;
+          if (s.stableCount >= 3) {
+            return buildDonePayload();
           }
         } else {
-          stableCount = 0;
-          const words = latestSeenText.split(/\s+/).filter(Boolean).length;
-          notifyProgress(`Gemini đang viết... (~${words} từ)`);
+          s.stableText = currentText;
+          s.stableCount = 0;
         }
       } else {
-        if (isSearchStatusOnly(currentText)) {
-          notifyProgress('Gemini đang tìm kiếm trên web...');
-        }
-        if (Date.now() - startTime > 6000) {
-          const errorBanner = document.querySelector('[role="alert"], .error-message, .alert-message');
-          if (errorBanner) {
-            throw new Error('Gemini thông báo: ' + (errorBanner.innerText || errorBanner.textContent).trim());
-          }
+        s.stableCount = 0;
+        // Nếu tab nền chưa kịp repaint nút Stop/Copy nhưng chữ (hoặc ảnh) đã ngừng nhảy quá 4.5 giây -> tự động chốt hoàn tất
+        if (s.lastTextChangeAt && (Date.now() - s.lastTextChangeAt >= 4500)) {
+          return buildDonePayload();
         }
       }
 
-      // Kích thích NgZone của Angular để tab nền luôn cập nhật DOM đều đặn
-      try {
-        window.dispatchEvent(new Event('focus'));
-      } catch (_) {}
-
-      await new Promise(r => setTimeout(r, 120));
+      if (s.latestSeenText.length > 0 && !isSearchStatusOnly(s.latestSeenText)) {
+        return { done: false, status: 'streaming', text: s.latestSeenText };
+      }
+      return { done: false, status: 'generating_image' };
     }
 
-    // Nếu hết thời gian chờ nhưng đã có nội dung văn bản mới, trả về nội dung đó thay vì báo lỗi timeout!
-    if (latestSeenText && latestSeenText !== lastTextBefore && !isSearchStatusOnly(latestSeenText)) {
-      console.log('[Memoria Bridge] Hết thời gian chờ nhưng đã nhận được nội dung, trả về kết quả!');
-      return latestSeenText;
+    if (currentText && isSearchStatusOnly(currentText)) {
+      const lower = currentText.trim().toLowerCase();
+      if (lower.includes('tạo hình ảnh') || lower.includes('tạo ảnh') || lower.includes('image')) {
+        return { done: false, status: 'generating_image' };
+      }
+      return { done: false, status: 'searching' };
     }
 
-    throw new Error('Hết thời gian chờ phản hồi từ Gemini (90s).');
+    return { done: false, status: 'answering' };
   }
 
   // Bắt đầu cuộc trò chuyện mới
@@ -603,7 +742,7 @@
     return true;
   }
 
-  const GEMINI_BRIDGE_VERSION = 7;
+  const GEMINI_BRIDGE_VERSION = 23;
 
   // Lắng nghe các tin nhắn từ Memoria Background
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
@@ -615,21 +754,27 @@
     }
 
     if (request.action === 'gemini_bridge_new_chat') {
+      activePollSession = null;
       const res = triggerNewChat();
       sendResponse({ success: res });
+      return false;
+    }
+
+    if (request.action === 'gemini_bridge_poll') {
+      sendResponse(pollActiveSession());
       return false;
     }
 
     if (request.action === 'gemini_bridge_send') {
       (async () => {
         try {
-          notifyProgress('Đang kiểm tra trang Gemini...');
+          notifyProgress('Đang kết nối Memoria...');
           const state = checkGeminiPageState();
           if (!state.ok) {
             return sendResponse({ success: false, error: state.error || state.message });
           }
 
-          notifyProgress('Đang tìm ô nhập câu hỏi...');
+          notifyProgress('Đang chuẩn bị khung nhập...');
           let input = findGeminiInput();
           let waitInputTime = 0;
           while (!input && waitInputTime < 15000) {
@@ -641,14 +786,20 @@
           if (!input) {
             return sendResponse({
               success: false,
-              error: 'Không tìm thấy ô nhập câu hỏi trên trang Gemini. Vui lòng kiểm tra lại tab Gemini.'
+              error: 'Không tìm thấy ô nhập câu hỏi. Vui lòng kiểm tra lại tab nền.'
             });
           }
 
           // Đính kèm ảnh nếu có
           if (request.imageDataUrl) {
-            notifyProgress('Đang tải ảnh vào Gemini...');
-            await attachImageToGemini(request.imageDataUrl);
+            notifyProgress('Đang tải ảnh vào Memoria...');
+            const attached = await attachImageToGemini(request.imageDataUrl);
+            if (!attached) {
+              return sendResponse({
+                success: false,
+                error: 'Không thể đính kèm hình ảnh lên phiên làm việc ngầm. Vui lòng thử lại.'
+              });
+            }
           }
 
           const existingResponses = getModelResponses();
@@ -656,17 +807,28 @@
           const previousCopyCount = document.querySelectorAll('copy-button').length;
           const lastTextBefore = previousCount > 0 ? extractResponseText(existingResponses[previousCount - 1]) : '';
 
-          notifyProgress('Đang nhập câu hỏi vào Gemini...');
+          notifyProgress('Đang gửi câu hỏi tới Memoria...');
           await insertPrompt(input, request.prompt);
 
-          notifyProgress('Đang gửi câu hỏi...');
+          notifyProgress('Đang gửi yêu cầu...');
           await submitPrompt(input);
 
-          notifyProgress('Đang chờ Gemini phản hồi...');
-          const responseText = await waitForResponse(previousCount, lastTextBefore, previousCopyCount);
-          sendResponse({ success: true, text: responseText });
+          activePollSession = {
+            startTime: Date.now(),
+            previousCount,
+            previousCopyCount,
+            lastTextBefore,
+            hasStarted: false,
+            latestSeenText: '',
+            stableText: '',
+            stableCount: 0
+          };
+
+          notifyProgress('Memoria đang suy nghĩ...');
+          sendResponse({ success: true, polling: true });
         } catch (error) {
-          sendResponse({ success: false, error: error.message || 'Lỗi không xác định khi tương tác với Gemini.' });
+          activePollSession = null;
+          sendResponse({ success: false, error: error.message || 'Lỗi không xác định khi tương tác với Memoria.' });
         }
       })();
       return true; // async response

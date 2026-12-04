@@ -39,6 +39,12 @@
     },
     {
       "matches": ["https://gemini.google.com/*"],
+      "js": ["content/modules/gemini-main-shim.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
       "js": ["content/modules/gemini-bridge.js"],
       "run_at": "document_idle"
     },

@@ -240,20 +240,43 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (request.action === "gemini_progress") {
-      const activeTyping = chatHistory ? chatHistory.querySelector('.msg.ai-msg .typing-status-text') : null;
+      const streamingMsg = chatHistory ? chatHistory.querySelector('.msg.ai-msg.streaming-msg') : null;
+      const activeTyping = streamingMsg ? streamingMsg.querySelector('.typing-status-text') : null;
       if (activeTyping && request.text) {
         activeTyping.textContent = request.text;
         scrollChatToBottom();
       }
     }
+
+    if (request.action === "gemini_stream") {
+      const streamingMsg = chatHistory ? chatHistory.querySelector('.msg.ai-msg.streaming-msg') : null;
+      if (streamingMsg && request.text) {
+        streamingMsg.innerHTML = renderMarkdownHtml(request.text);
+        scrollChatToBottom();
+      }
+    }
   });
 
-  // Bắt sự kiện click nút mở tab Gemini trong tin nhắn lỗi
+  let lastFailedChatRequest = null;
+
+  // Bắt sự kiện click nút mở tab hoặc tải lại & thử lại trong tin nhắn lỗi
   if (chatHistory) {
     chatHistory.addEventListener('click', (e) => {
-      const btn = e.target.closest('.btn-check-gemini-tab');
-      if (btn) {
+      const openBtn = e.target.closest('.btn-check-gemini-tab');
+      if (openBtn) {
         chrome.runtime.sendMessage({ action: 'gemini_web_open_tab' });
+        return;
+      }
+      const retryBtn = e.target.closest('.btn-retry-gemini-chat');
+      if (retryBtn && lastFailedChatRequest) {
+        const failedMsg = retryBtn.closest('.msg.ai-msg');
+        if (failedMsg) failedMsg.remove();
+        const { userText, image } = lastFailedChatRequest;
+        lastFailedChatRequest = null;
+        retryBtn.disabled = true;
+        chrome.runtime.sendMessage({ action: 'gemini_web_reload_tab' }, () => {
+          processChatRequest(userText, Date.now(), image);
+        });
       }
     });
   }
@@ -267,6 +290,14 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function renderMarkdownHtml(text) {
+    if (!text) return '';
+    if (window.utils && window.utils.renderMarkdown) {
+      return window.utils.renderMarkdown(text);
+    }
+    return text.replace(/\n/g, '<br>').replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+  }
+
   function addMessageToUI(text, isUser, timestamp, image = null) {
     if (!chatHistory) return;
     const div = document.createElement('div');
@@ -275,10 +306,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const timeStr = timestamp ? new Date(timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : '';
     const timeHtml = timeStr ? `<div style="font-size: 10px; opacity: 0.6; margin-top: 4px; text-align: right;">${timeStr}</div>` : '';
 
-    if (window.utils && window.utils.renderMarkdown && text) {
-      div.innerHTML = window.utils.renderMarkdown(text) + timeHtml;
-    } else if (text) {
-      div.innerHTML = text.replace(/\n/g, '<br>').replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>') + timeHtml;
+    if (text) {
+      div.innerHTML = renderMarkdownHtml(text) + timeHtml;
     }
     if (image) renderImage(div, image);
     chatHistory.appendChild(div);
@@ -496,9 +525,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function processChatRequest(userText, ts, image = null) {
-    // Typing indicator
+    // Dọn dẹp trạng thái streaming cũ nếu có rồi tạo bong bóng mới
+    chatHistory.querySelectorAll('.msg.ai-msg.streaming-msg').forEach(el => el.classList.remove('streaming-msg'));
     const typingDiv = document.createElement('div');
-    typingDiv.className = 'msg ai-msg';
+    typingDiv.className = 'msg ai-msg streaming-msg';
     const thinkingText = window.i18n ? window.i18n.t('chat_thinking') : 'Đang suy nghĩ...';
     typingDiv.innerHTML = `<span class="typing-status-text">${thinkingText}</span>`;
     chatHistory.appendChild(typingDiv);
@@ -646,16 +676,24 @@ ${activeChatbotSettings.customPrompt ? `- Prompt bổ sung của người dùng:
           } else {
              throw new Error("Gemini chưa trả về phần phân tích sau khi thực hiện công cụ.");
           }
-        } else if (aiResponse.text) {
-          chatHistory.removeChild(typingDiv);
-          addMessageToUI(aiResponse.text, false, aiResponse.rawContent.timestamp);
+        } else if (aiResponse.text || aiResponse.image) {
+          typingDiv.classList.remove('streaming-msg');
+          const timeStr = aiResponse.rawContent.timestamp
+            ? new Date(aiResponse.rawContent.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
+            : '';
+          const timeHtml = timeStr ? `<div style="font-size: 10px; opacity: 0.6; margin-top: 4px; text-align: right;">${timeStr}</div>` : '';
+          typingDiv.innerHTML = (aiResponse.text ? renderMarkdownHtml(aiResponse.text) : '') + timeHtml;
+          if (aiResponse.image) renderImage(typingDiv, aiResponse.image);
+          scrollChatToBottom();
+          saveChatState();
         } else {
           throw new Error("Phản hồi rỗng.");
         }
       } catch (error) {
         if (chatHistory.contains(typingDiv)) chatHistory.removeChild(typingDiv);
+        lastFailedChatRequest = { userText, image };
         const errorText = window.i18n ? window.i18n.t('chat_error') : 'Lỗi';
-        const errorHtml = `❌ ${errorText}: ${error.message}<br><button type="button" class="btn-check-gemini-tab" style="margin-top:8px; padding:6px 12px; font-size:12px; border-radius:6px; background:#10b981; color:white; border:none; cursor:pointer; font-weight:500;">🔍 Mở tab Gemini để kiểm tra</button>`;
+        const errorHtml = `❌ ${errorText}: ${error.message}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;"><button type="button" class="btn-retry-gemini-chat" style="padding:6px 12px;font-size:12px;border-radius:6px;background:#3b82f6;color:white;border:none;cursor:pointer;font-weight:500;">🔄 Tải lại &amp; Thử lại</button><button type="button" class="btn-check-gemini-tab" style="padding:6px 12px;font-size:12px;border-radius:6px;background:#10b981;color:white;border:none;cursor:pointer;font-weight:500;">🔍 Mở tab kiểm tra</button></div>`;
         addMessageToUI(errorHtml, false);
         // Xóa tin nhắn lỗi khỏi lịch sử để không kẹt
         chatHistoryData.pop(); 

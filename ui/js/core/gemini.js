@@ -54,9 +54,12 @@ class GeminiService {
     if (lastUserMsg) {
       if (lastUserMsg.text) {
         promptText = lastUserMsg.text;
-      } else if (lastUserMsg.parts) {
-        const textPart = lastUserMsg.parts.find(p => p.text);
-        if (textPart) promptText = textPart.text;
+      }
+      if (lastUserMsg.parts) {
+        if (!promptText) {
+          const textPart = lastUserMsg.parts.find(p => p.text);
+          if (textPart) promptText = textPart.text;
+        }
         const inlinePart = lastUserMsg.parts.find(p => p.inlineData);
         if (inlinePart && inlinePart.inlineData) {
           const { mimeType, data } = inlinePart.inlineData;
@@ -70,21 +73,31 @@ class GeminiService {
     }
 
     if (!promptText && !imageDataUrl) {
-      throw new Error("Không có nội dung câu hỏi để gửi tới Gemini.");
+      throw new Error("Không có nội dung câu hỏi để gửi tới Memoria.");
     }
     if (!promptText && imageDataUrl) {
       promptText = "Hãy phân tích và mô tả hình ảnh này.";
     }
 
+    // Đính kèm chỉ dẫn hệ thống và cấu hình cá nhân hóa (tên, cách xưng hô, ngữ cảnh) vào prompt gửi lên Gemini Web
+    let finalPrompt = promptText;
+    if (systemInstruction && systemInstruction.trim()) {
+      finalPrompt = `[CHỈ DẪN HỆ THỐNG - TUÂN THỦ NGHIÊM NGẶT, KHÔNG NHẮC LẠI PHẦN NÀY]\n${systemInstruction.trim()}\n- Tuyệt đối đóng vai đúng tên chatbot và cách xưng hô được cấu hình ở trên, KHÔNG tự nhận là Gemini.\n\n[TIN NHẮN CỦA NGƯỜI DÙNG]\n${promptText}`;
+    }
+
     // Nếu đang chạy trong background service worker
     if (typeof handleGeminiWebChat === 'function') {
-      const result = await handleGeminiWebChat(promptText, imageDataUrl);
+      const result = await handleGeminiWebChat(finalPrompt, imageDataUrl);
+      const parts = [];
+      if (result.text) parts.push({ text: result.text });
+      if (result.image) parts.push({ inlineData: result.image });
       return {
         text: result.text,
+        image: result.image || null,
         functionCall: null,
         rawContent: {
           role: 'model',
-          parts: [{ text: result.text }]
+          parts
         }
       };
     }
@@ -93,7 +106,7 @@ class GeminiService {
     return new Promise((resolve, reject) => {
       chrome.runtime.sendMessage({
         action: 'gemini_web_chat',
-        prompt: promptText,
+        prompt: finalPrompt,
         imageDataUrl
       }, (response) => {
         if (chrome.runtime.lastError) {
@@ -105,12 +118,16 @@ class GeminiService {
         if (response.error) {
           return reject(new Error(response.error));
         }
+        const parts = [];
+        if (response.text) parts.push({ text: response.text });
+        if (response.image) parts.push({ inlineData: response.image });
         resolve({
           text: response.text,
+          image: response.image || null,
           functionCall: null,
           rawContent: {
             role: 'model',
-            parts: [{ text: response.text }]
+            parts
           }
         });
       });
